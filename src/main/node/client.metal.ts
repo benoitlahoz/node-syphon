@@ -60,7 +60,8 @@ export class SyphonMetalClient {
 
   public off(channel: string, callback: (frame: SyphonFrameData) => void) {
     switch (channel) {
-      case 'frame': {
+      case 'frame':
+      case 'data': {
         const index = this.frameListeners.indexOf(callback);
         if (index >= 0) {
           this.frameListeners.splice(index, 1);

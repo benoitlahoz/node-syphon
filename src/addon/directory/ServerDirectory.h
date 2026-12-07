@@ -19,7 +19,6 @@ public:
   void Listen(const Napi::CallbackInfo &info);
 
 private:
-  static Napi::FunctionReference constructor;
   void _Dispose();
 };
 } // namespace syphon

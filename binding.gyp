@@ -45,6 +45,7 @@
                 './src/addon/event-listeners/TextureEventListener.h',
                 './src/addon/event-listeners/TextureEventListener.mm',
                 './src/addon/event-listeners/StringEventListener.h',
+                './src/addon/event-listeners/ThreadSafeListener.h',
                 './src/addon/event-listeners/StringEventListener.mm',
 
                 # Main

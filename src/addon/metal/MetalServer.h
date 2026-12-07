@@ -21,7 +21,6 @@ public:
   MetalServerWrapper(const Napi::CallbackInfo &info);
   ~MetalServerWrapper();
 
-  static bool HasInstance(Napi::Value value);
 
   void Dispose(const Napi::CallbackInfo &info);
 
@@ -36,7 +35,6 @@ public:
   SyphonMetalServer *m_server;
 
 private:
-  static Napi::FunctionReference constructor;
 
   bool m_first_check_passed;
   id<MTLDevice> m_device;

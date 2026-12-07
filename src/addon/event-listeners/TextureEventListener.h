@@ -1,27 +1,31 @@
 #ifndef __TEXTURE_EVENT_LISTENER_H__
 #define __TEXTURE_EVENT_LISTENER_H__
 
-#include <IOSurface/IOSurface.h>
+#include <functional>
 #include <napi.h>
+
+#include "ThreadSafeListener.h"
 
 namespace syphon {
 
 class TextureEventListener {
 public:
-  TextureEventListener();
-  ~TextureEventListener();
+  using Task = std::function<void(Napi::Env, Napi::Function)>;
 
-  void Dispose();
+  void Dispose() { m_listener.Dispose(); }
 
-  void Set(Napi::Env env, Napi::Function listener);
-  void Call(uint8_t *buffer, size_t width, size_t height,
-            std::string pixel_format, unsigned long frame_count,
-            long long time_elapsed);
+  void Set(Napi::Env env, Napi::Function listener) {
+    m_listener.Set(env, listener, "Texture Event Listener");
+  }
 
-  void Test(const Napi::CallbackInfo &info);
+  /**
+   * Queues `task` to run on the JS thread with the listener function.
+   * Never blocks. False (and `task` is never run) when the listener is gone.
+   */
+  bool Post(Task task) { return m_listener.Post(task); }
 
 private:
-  Napi::ThreadSafeFunction m_listener;
+  ThreadSafeListener m_listener;
 };
 } // namespace syphon
 

@@ -24,7 +24,6 @@ public:
   OpenGLServerWrapper(const Napi::CallbackInfo &info);
   ~OpenGLServerWrapper();
 
-  static bool HasInstance(Napi::Value value);
 
   void Dispose(const Napi::CallbackInfo &info);
 
@@ -38,7 +37,6 @@ public:
   SyphonOpenGLServer *m_server;
 
 private:
-  static Napi::FunctionReference constructor;
 
   bool m_first_check_passed;
   GLuint m_texture;
