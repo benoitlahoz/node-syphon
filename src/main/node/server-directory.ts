@@ -123,9 +123,10 @@ export class SyphonServerDirectory {
 
       this.handleExitSignal();
 
-      // Actually run the Syphon servers listener.
+      // Actually run the Syphon servers listener. It leaves when this process does.
       this.directoryProcess = fork(PATH, {
         silent: true,
+        env: { ...process.env, NODE_SYPHON_PARENT_PID: String(process.pid) },
       });
 
       this._emit(
@@ -271,8 +272,6 @@ export class SyphonServerDirectory {
   }
 
   private handleExitSignal(): void {
-    process.stdin.resume();
-
     // Listen to exit signals.
     EXIT_TYPES.forEach((eventType) => {
       const end = () => {

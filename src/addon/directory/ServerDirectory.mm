@@ -91,7 +91,37 @@ NSString *toJSON(NSString *type, NSDictionary *dic) {
 
 using namespace syphon;
 
-Napi::FunctionReference ServerDirectoryWrapper::constructor;
+// This process runs the run loop forever, and the parent that forked it may
+// vanish without killing it (a crash): it would stay there for good. Watch the
+// parent and leave with it. The parent tells its pid (the parent of this
+// process can already be gone by now, and then it reads 1).
+static dispatch_source_t _parent_watcher;
+
+static void WatchParentProcess() {
+  pid_t parent = getppid();
+  const char *given = getenv("NODE_SYPHON_PARENT_PID");
+  if (given != NULL && atoi(given) > 1) {
+    parent = (pid_t)atoi(given);
+  }
+
+  if (parent <= 1 || _parent_watcher != nil) {
+    return;
+  }
+
+  _parent_watcher = dispatch_source_create(
+      DISPATCH_SOURCE_TYPE_PROC, parent, DISPATCH_PROC_EXIT,
+      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+  dispatch_source_set_event_handler(_parent_watcher, ^{
+    _exit(0);
+  });
+  dispatch_resume(_parent_watcher);
+
+  // The parent may have gone before the watcher was in place.
+  if (kill(parent, 0) != 0 && errno == ESRCH) {
+    _exit(0);
+  }
+}
+
 ServerDirectoryWrapper::ServerDirectoryWrapper(const Napi::CallbackInfo &info)
     : Napi::ObjectWrap<ServerDirectoryWrapper>(info) {
   Napi::Env env = info.Env();
@@ -123,6 +153,8 @@ void ServerDirectoryWrapper::Listen(const Napi::CallbackInfo &info) {
   printf("{\"NodeSyphonMessageType\": \"NodeSyphonMessageInfo\", "
          "\"NodeSyphonMessage\": \"Listening to Syphon directory server "
          "notifications...\"}\n");
+
+  WatchParentProcess();
 
   _announce_observer = [[NSNotificationCenter defaultCenter]
       addObserverForName:SyphonServerAnnounceNotification
@@ -196,9 +228,6 @@ Napi::Object ServerDirectoryWrapper::Init(Napi::Env env, Napi::Object exports) {
           InstanceMethod("dispose", &ServerDirectoryWrapper::Dispose),
 
       });
-
-  constructor = Napi::Persistent(func);
-  constructor.SuppressDestruct();
 
   exports.Set("ServerDirectory", func);
 

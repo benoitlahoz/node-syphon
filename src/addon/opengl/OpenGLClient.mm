@@ -9,7 +9,145 @@
 
 using namespace syphon;
 
-Napi::FunctionReference OpenGLClientWrapper::constructor;
+#pragma mark OpenGLClientState
+
+OpenGLClientState::~OpenGLClientState() { Shutdown(); }
+
+bool OpenGLClientState::Start(NSDictionary *server_description,
+                              CGLContextObj context) {
+  // The handler keeps the state alive for as long as Syphon may call it.
+  std::shared_ptr<OpenGLClientState> self = shared_from_this();
+
+  SyphonOpenGLClient *client = [[SyphonOpenGLClient alloc]
+      initWithServerDescription:server_description
+                        context:context
+                        options:nil
+                newFrameHandler:^(SyphonOpenGLClient *syphon_client) {
+                  self->HandleFrame(syphon_client);
+                }];
+
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_client = client;
+    m_context = context;
+  }
+
+  return [client isValid];
+}
+
+void OpenGLClientState::Shutdown() {
+  // Not available when called from the destructor: nothing else owns us then.
+  std::shared_ptr<OpenGLClientState> keep_alive = weak_from_this().lock();
+
+  SyphonOpenGLClient *client;
+  CGLContextObj context;
+  std::shared_ptr<FrameEventListener> frame_listener;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_shutdown) {
+      return;
+    }
+    m_shutdown = true;
+    client = m_client;
+    context = m_context;
+    m_client = nil;
+    m_context = nullptr;
+    frame_listener = std::move(m_frame_listener);
+  }
+
+  if (client != nil) {
+    [client stop];
+  }
+
+  // A handler already running finishes first; the ones after it see
+  // `m_shutdown` and return at once.
+  { std::lock_guard<std::mutex> wait(m_handler_mutex); }
+
+  if (frame_listener) {
+    frame_listener->Dispose();
+  }
+
+  if (client != nil) {
+    [client release];
+  }
+
+  // The one `CGLCreateContext` made: the client released its own.
+  if (context != nullptr) {
+    CGLReleaseContext(context);
+  }
+}
+
+void OpenGLClientState::SetFrameListener(Napi::Env env,
+                                         Napi::Function callback) {
+  std::shared_ptr<FrameEventListener> listener;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_shutdown) {
+      return;
+    }
+    if (!m_frame_listener) {
+      m_frame_listener = std::make_shared<FrameEventListener>();
+    }
+    listener = m_frame_listener;
+  }
+  // Will replace listener if any was already set.
+  listener->Set(env, callback);
+}
+
+void OpenGLClientState::RemoveFrameListener() {
+  std::shared_ptr<FrameEventListener> listener;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    listener = std::move(m_frame_listener);
+  }
+  if (listener) {
+    listener->Dispose();
+  }
+}
+
+void OpenGLClientState::HandleFrame(SyphonOpenGLClient *client) {
+  if (client == nil) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> handler(m_handler_mutex);
+
+  std::shared_ptr<FrameEventListener> frame_listener;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_shutdown) {
+      return;
+    }
+    frame_listener = m_frame_listener;
+  }
+
+  if (!frame_listener) {
+    return;
+  }
+
+  CGLContextObj ctx = client.context;
+  CGLSetCurrentContext(ctx);
+  CGLLockContext(CGLGetCurrentContext());
+
+  SyphonOpenGLImage *frame = client.newFrameImage;
+
+  if (frame != nil) {
+    GLuint texture = frame.textureName;
+    size_t width = frame.textureSize.width;
+    size_t height = frame.textureSize.height;
+
+    uint8_t *pixel_buffer = OpenGLHelper::TextureToUint8(texture, width, height);
+
+    frame_listener->Call(pixel_buffer, width, height);
+
+    [frame release];
+  }
+
+  CGLUnlockContext(CGLGetCurrentContext());
+  CGLSetCurrentContext(NULL);
+}
+
+#pragma mark OpenGLClientWrapper
 
 OpenGLClientWrapper::OpenGLClientWrapper(const Napi::CallbackInfo &info)
     : Napi::ObjectWrap<OpenGLClientWrapper>(info) {
@@ -32,76 +170,30 @@ OpenGLClientWrapper::OpenGLClientWrapper(const Napi::CallbackInfo &info)
   // Bootstrap a context for Syphon client.
   CGLContextObj cgl_ctx = OpenGLHelper::CreateContext(env);
 
-  m_client = NULL;
-  // Init listener to NULL until a first 'On' is called to bind a callback.
-  m_frame_listener = NULL;
+  m_state = std::make_shared<OpenGLClientState>();
 
-  m_client = [[SyphonOpenGLClient alloc]
-      initWithServerDescription:serverDescription
-                        context:cgl_ctx
-                        options:nil
-                newFrameHandler:^(SyphonOpenGLClient *client) {
-                  if (client) {
-                    CGLContextObj ctx = client.context;
-                    CGLSetCurrentContext(ctx);
-                    CGLLockContext(CGLGetCurrentContext());
+  // When the environment goes away (a worker that exits) the garbage
+  // collector may not get to this object: stop the client anyway, so that
+  // Syphon's thread does not call into it after.
+  std::shared_ptr<OpenGLClientState> state = m_state;
+  env.AddCleanupHook([state]() { state->Shutdown(); });
 
-                    SyphonOpenGLImage *frame = client.newFrameImage;
-
-                    GLuint texture = frame.textureName;
-                    size_t width = frame.textureSize.width;
-                    size_t height = frame.textureSize.height;
-
-                    uint8_t *pixel_buffer =
-                        OpenGLHelper::TextureToUint8(texture, width, height);
-
-                    if (m_frame_listener != NULL) {
-                      m_frame_listener->Call(pixel_buffer, width, height);
-                    }
-
-                    [frame release];
-
-                    CGLUnlockContext(CGLGetCurrentContext());
-                    CGLSetCurrentContext(NULL);
-                  }
-                }];
+  bool valid = m_state->Start(serverDescription, cgl_ctx);
 
   [serverDescription release];
 
-  if (![m_client isValid]) {
+  if (!valid) {
+    m_state->Shutdown();
     Napi::Error::New(env, "SyphonOpenGLClient is not valid.")
         .ThrowAsJavaScriptException();
   }
 }
 
-OpenGLClientWrapper::~OpenGLClientWrapper() {
-  // Object is automatically destroyed.
-
-  if (m_frame_listener != NULL) {
-    m_frame_listener->Dispose();
-    m_frame_listener = NULL;
-  }
-
-  if (m_client != NULL) {
-    [m_client stop];
-    [m_client release];
-    m_client = NULL;
-  }
-}
+OpenGLClientWrapper::~OpenGLClientWrapper() { m_state->Shutdown(); }
 
 void OpenGLClientWrapper::Dispose(const Napi::CallbackInfo &info) {
   // User explicitly called 'dispose'.
-
-  if (m_frame_listener != NULL) {
-    m_frame_listener->Dispose();
-    m_frame_listener = NULL;
-  }
-
-  if (m_client != NULL) {
-    [m_client stop];
-    [m_client release];
-    m_client = NULL;
-  }
+  m_state->Shutdown();
 }
 
 void OpenGLClientWrapper::On(const Napi::CallbackInfo &info) {
@@ -127,13 +219,7 @@ void OpenGLClientWrapper::On(const Napi::CallbackInfo &info) {
   Napi::Function callback = info[1].As<Napi::Function>();
 
   if (channel == "frame") {
-    if (m_frame_listener == NULL) {
-      // Create 'frame' listener.
-      m_frame_listener = new FrameEventListener();
-    }
-    // Will replace listener if any was already set.
-
-    m_frame_listener->Set(env, callback);
+    m_state->SetFrameListener(env, callback);
   } else {
     std::string err =
         "String '" + channel + "' is not a valid channel listener.";
@@ -158,8 +244,7 @@ void OpenGLClientWrapper::Off(const Napi::CallbackInfo &info) {
   std::string channel = info[0].As<Napi::String>().Utf8Value();
 
   if (channel == "frame") {
-    // m_frame_listener = nullptr;
-    m_frame_listener->Dispose();
+    m_state->RemoveFrameListener();
   } else {
     std::string err =
         "String '" + channel + "' is not a valid channel listener.";
@@ -168,10 +253,6 @@ void OpenGLClientWrapper::Off(const Napi::CallbackInfo &info) {
 }
 
 #pragma mark NAPI methods.
-
-bool OpenGLClientWrapper::HasInstance(Napi::Value value) {
-  return value.As<Napi::Object>().InstanceOf(constructor.Value());
-}
 
 Napi::Object OpenGLClientWrapper::Init(Napi::Env env, Napi::Object exports) {
   Napi::HandleScope scope(env);
@@ -183,9 +264,6 @@ Napi::Object OpenGLClientWrapper::Init(Napi::Env env, Napi::Object exports) {
                       InstanceMethod("on", &OpenGLClientWrapper::On),
                       InstanceMethod("off", &OpenGLClientWrapper::Off),
                   });
-
-  constructor = Napi::Persistent(func);
-  constructor.SuppressDestruct();
 
   exports.Set("OpenGLClient", func);
 

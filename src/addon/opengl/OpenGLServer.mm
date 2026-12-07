@@ -8,8 +8,6 @@
 
 using namespace syphon;
 
-Napi::FunctionReference OpenGLServerWrapper::constructor;
-
 OpenGLServerWrapper::OpenGLServerWrapper(const Napi::CallbackInfo &info)
     : Napi::ObjectWrap<OpenGLServerWrapper>(info) {
   Napi::Env env = info.Env();
@@ -292,10 +290,6 @@ Napi::Value OpenGLServerWrapper::HasClients(const Napi::CallbackInfo &info) {
 
 #pragma mark NAPI methods.
 
-bool OpenGLServerWrapper::HasInstance(Napi::Value value) {
-  return value.As<Napi::Object>().InstanceOf(constructor.Value());
-}
-
 Napi::Object OpenGLServerWrapper::Init(Napi::Env env, Napi::Object exports) {
   Napi::HandleScope scope(env);
 
@@ -320,9 +314,6 @@ Napi::Object OpenGLServerWrapper::Init(Napi::Env env, Napi::Object exports) {
                            nullptr, napi_enumerable),
 
       });
-
-  constructor = Napi::Persistent(func);
-  constructor.SuppressDestruct();
 
   exports.Set("OpenGLServer", func);
 

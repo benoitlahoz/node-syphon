@@ -7,8 +7,6 @@
 
 using namespace syphon;
 
-Napi::FunctionReference MetalServerWrapper::constructor;
-
 MetalServerWrapper::MetalServerWrapper(const Napi::CallbackInfo &info)
     : Napi::ObjectWrap<MetalServerWrapper>(info) {
   Napi::Env env = info.Env();
@@ -240,10 +238,6 @@ Napi::Value MetalServerWrapper::HasClients(const Napi::CallbackInfo &info) {
   return Napi::Boolean::New(info.Env(), [m_server hasClients]);
 }
 
-bool MetalServerWrapper::HasInstance(Napi::Value value) {
-  return value.As<Napi::Object>().InstanceOf(constructor.Value());
-}
-
 Napi::Object MetalServerWrapper::Init(Napi::Env env, Napi::Object exports) {
 
   Napi::HandleScope scope(env);
@@ -271,9 +265,6 @@ Napi::Object MetalServerWrapper::Init(Napi::Env env, Napi::Object exports) {
                            nullptr, napi_enumerable),
 
       });
-
-  constructor = Napi::Persistent(func);
-  constructor.SuppressDestruct();
 
   exports.Set("MetalServer", func);
 
